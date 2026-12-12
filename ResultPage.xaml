@@ -4,6 +4,7 @@
              xmlns:shapes="clr-namespace:Microsoft.Maui.Controls.Shapes;assembly=Microsoft.Maui.Controls"
              xmlns:vm="clr-namespace:Predict.ViewModels"
              xmlns:models="clr-namespace:Predict.Models"
+             xmlns:controls="clr-namespace:Predict.Controls"
              xmlns:services="clr-namespace:Predict.Services"
              x:Class="Predict.ResultPage"
              BackgroundColor="{DynamicResource PageBackground}"
@@ -41,7 +42,7 @@
         </Grid>
 
         <!-- Scrollable content -->
-        <ScrollView Grid.Row="1">
+        <ScrollView Grid.Row="1" VerticalScrollBarVisibility="Never">
             <VerticalStackLayout Spacing="12">
 
                 <!-- Input summary -->
@@ -50,11 +51,11 @@
                         Stroke="{DynamicResource CardBorderBrush}">
                     <Border.StrokeShape><shapes:RoundRectangle CornerRadius="20"/></Border.StrokeShape>
                     <Grid ColumnDefinitions="*,*,*" ColumnSpacing="8">
-                        <VerticalStackLayout Grid.Column="0" HorizontalOptions="Center">
+                        <VerticalStackLayout Grid.Column="0" HorizontalOptions="Fill">
                             <Label Text="WEIGHT" FontSize="11" FontAttributes="Bold"
                                    TextColor="{DynamicResource LabelMuted}" HorizontalTextAlignment="Center" CharacterSpacing="1"/>
-                            <Label Text="{Binding WeightDisplay}"
-                                   FontSize="20" FontAttributes="Bold"
+                            <controls:SummaryValueLabel Text="{Binding WeightDisplay}"
+                                   FontSize="20" FontAttributes="Bold" LineBreakMode="NoWrap" MaxLines="1" HorizontalOptions="Fill"
                                    TextColor="{DynamicResource AccentLight}" HorizontalTextAlignment="Center"/>
                         </VerticalStackLayout>
                         <VerticalStackLayout Grid.Column="1" HorizontalOptions="Center">

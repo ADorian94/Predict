@@ -1,0 +1,26 @@
+# Local Predict dev APK builds (Windows)
+
+Run from the repository root:
+
+```text
+python -B tools/build_dev.py --rebuild
+python -B tools/build_dev.py
+```
+
+Both commands build a **test-ad APK**, not a Play release. The default configuration is Release; `--configuration Debug` is available but requires its own successful build validation. `--jdk "C:/path/to/verified/jdk17"` overrides the default side-by-side JDK.
+
+The wrapper chooses the current user's local .NET9/Android SDK directories explicitly, and defaults to the verified Temurin17.0.17+10 under LocalAppData/CortanaTools. It changes `JAVA_HOME` and `DOTNET_TieredCompilation=0` only for its child, clears prior Java test flags, disables build-server reuse, pins only the launched build process to logical CPU0, and reads back that affinity before waiting. Future child processes inherit that process affinity. No global environment, Windows security, BIOS or system-wide CPU setting is changed.
+
+This is a bounded **workaround under validation**, not a proven hardware/JVM repair. Single-core execution is slower. Do not infer stable builds from one successful APK; evidence must include consecutive real full rebuilds plus an incremental build. The Windows bugchecks still need independent diagnosis. No automated retries hide a failed build; the actual exit code is returned. A missing required tool or affinity failure stops the helper instead of silently running an unpinned build.
+
+Restore is intentionally limited to the user's existing NuGet package cache, with NuGet Audit disabled for this cached-offline dev invocation only. Missing packages must be restored separately from trusted sources. Normal release dependency auditing is still required; **do not use this helper as the production release/publishing pipeline**.
+
+Expected test artifact: `bin/Release/net9.0-android/android-arm64/hu.dorian.predict-Signed.apk`. Verify its ZIP integrity and signing certificate before distributing. The current local Android Debug certificate is for in-place dev testing, not store publication; never uninstall the user's app to work around a signature mismatch.
+
+Wrapper tests (no native build is launched):
+
+```text
+python -B -m unittest discover -s tests -p test_dev_build_wiring.py -v
+```
+
+Runtime integration evidence is recorded separately in `C:/Users/corta/Shared/Predict-cpu0-local-build-results.json` and its referenced logs. Check `complete`, every `exit_code`, APK integrity and timestamps before describing the workaround as verified.

@@ -1,0 +1,92 @@
+"""Windows-only, cached-offline test APK build; never a publishing entry point."""
+import argparse
+import ctypes
+from ctypes import wintypes
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--configuration', choices=('Debug', 'Release'), default='Release')
+    parser.add_argument('--rebuild', action='store_true')
+    parser.add_argument('--jdk', type=Path)
+    return parser.parse_args(argv)
+
+
+def build_command(args, env):
+    local = Path(env['LOCALAPPDATA'])
+    jdk = args.jdk or local / 'CortanaTools/temurin17-test-17.0.17+10/jdk-17.0.17+10'
+    command = [
+        (local / 'Microsoft/dotnet/dotnet.exe').as_posix(),
+        'build', str(ROOT / 'Predict.csproj'), '-f', 'net9.0-android',
+        '-c', args.configuration, '--disable-build-servers', '-nodeReuse:false',
+        '-p:PredictTestAds=true',
+        '-p:AndroidSdkDirectory=' + (local / 'Android/Sdk').as_posix(),
+        '-p:JavaSdkDirectory=' + jdk.as_posix(),
+        '-p:RestoreSources=' + (Path(env['USERPROFILE']) / '.nuget/packages').as_posix(),
+        '-p:NuGetAudit=false',
+    ]
+    if args.rebuild:
+        command.append('-t:Rebuild')
+    return command, jdk
+
+
+def validate_tools(command, jdk):
+    sdk = next(x.split('=', 1)[1] for x in command if x.startswith('-p:AndroidSdkDirectory='))
+    for executable in (Path(command[0]), jdk / 'bin/java.exe', jdk / 'bin/javac.exe',
+                       Path(sdk) / 'platforms/android-35/android.jar'):
+        if not executable.is_file():
+            raise FileNotFoundError(f'Required local build tool missing: {executable}')
+
+
+def child_environment(parent, jdk):
+    child = parent.copy()
+    child['JAVA_HOME'] = jdk.as_posix()
+    child['DOTNET_TieredCompilation'] = '0'
+    for key in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS'):
+        child.pop(key, None)
+    return child
+
+
+def pin_cpu0(process):
+    kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+    kernel.SetProcessAffinityMask.argtypes = [wintypes.HANDLE, ctypes.c_size_t]
+    kernel.SetProcessAffinityMask.restype = wintypes.BOOL
+    kernel.GetProcessAffinityMask.argtypes = [wintypes.HANDLE,
+        ctypes.POINTER(ctypes.c_size_t), ctypes.POINTER(ctypes.c_size_t)]
+    kernel.GetProcessAffinityMask.restype = wintypes.BOOL
+    if not kernel.SetProcessAffinityMask(int(process._handle), 1):
+        raise ctypes.WinError(ctypes.get_last_error())
+    actual, system = ctypes.c_size_t(), ctypes.c_size_t()
+    if not kernel.GetProcessAffinityMask(int(process._handle), ctypes.byref(actual), ctypes.byref(system)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    if actual.value != 1:
+        raise OSError('Child CPU0 affinity readback did not match mask1')
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    command, jdk = build_command(args, os.environ)
+    process = None
+    try:
+        validate_tools(command, jdk)
+        process = subprocess.Popen(command, cwd=ROOT, env=child_environment(os.environ, jdk))
+        pin_cpu0(process)
+        print('LOCAL TEST BUILD: child CPU0 affinity verified; test ads; no publishing.', flush=True)
+        return process.wait()
+    except (OSError, KeyboardInterrupt) as error:
+        if process is not None and process.poll() is None:
+            process.kill()
+            process.wait()
+        print(f'Local build stopped: {error}', file=sys.stderr)
+        return 130 if isinstance(error, KeyboardInterrupt) else 2
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
+

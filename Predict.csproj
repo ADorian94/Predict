@@ -13,7 +13,7 @@
 		<ApplicationTitle>Predict</ApplicationTitle>
 		<ApplicationId>hu.dorian.predict</ApplicationId>
 		<ApplicationDisplayVersion>1.0</ApplicationDisplayVersion>
-		<ApplicationVersion>1</ApplicationVersion>
+		<ApplicationVersion>9</ApplicationVersion>
 
 		<SupportedOSPlatformVersion Condition="$([MSBuild]::GetTargetPlatformIdentifier('$(TargetFramework)')) == 'android'">26.0</SupportedOSPlatformVersion>
 		<RuntimeIdentifier>android-arm64</RuntimeIdentifier>
@@ -27,6 +27,7 @@
 		<MauiIcon Include="Resources\AppIcon\appicon.svg" ForegroundFile="Resources\AppIcon\appiconfg.svg" Color="#08081C" />
 		<MauiSplashScreen Include="Resources\Splash\splash.svg" Color="#08081C" BaseSize="128,128" />
 		<MauiImage Include="Resources\Images\*" />
+		<MauiImage Update="Resources\Images\history_empty.svg" BaseSize="320,239" />
 		<MauiFont Include="Resources\Fonts\*" />
 		<MauiAsset Include="Resources\Raw\**" LogicalName="%(RecursiveDir)%(Filename)%(Extension)" />
 	</ItemGroup>
@@ -48,4 +49,5 @@
 		<MauiXaml Remove="tests\**\*.xaml" />
 	</ItemGroup>
 
+	<Import Project="build/Predict.BuildProfiles.targets" />
 </Project>

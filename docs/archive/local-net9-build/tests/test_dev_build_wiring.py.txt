@@ -1,0 +1,142 @@
+"""Stdlib wrapper tests: no dotnet, JVM, or Android builds are launched."""
+import ctypes
+from contextlib import redirect_stderr
+from io import StringIO
+import importlib.util
+import os
+from pathlib import Path
+import unittest
+from unittest.mock import Mock, patch
+
+ROOT = Path(__file__).resolve().parents[1]
+
+
+def wrapper():
+    path = ROOT / 'tools' / 'build_dev.py'
+    assert path.is_file(), 'local dev-build wrapper is not implemented'
+    spec = importlib.util.spec_from_file_location('build_dev', path)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+class DevBuildTests(unittest.TestCase):
+    def test_default_command_uses_local_tools_test_ads_and_offline_cache(self):
+        mod = wrapper()
+        env = {'USERPROFILE': 'C:/Users/Example', 'LOCALAPPDATA': 'C:/Users/Example/AppData/Local'}
+        args = mod.parse_args([])
+        command, jdk = mod.build_command(args, env)
+        self.assertEqual(command, [
+            'C:/Users/Example/AppData/Local/Microsoft/dotnet/dotnet.exe',
+            'build', str(ROOT / 'Predict.csproj'), '-f', 'net9.0-android',
+            '-c', 'Release', '--disable-build-servers', '-nodeReuse:false',
+            '-p:PredictTestAds=true',
+            '-p:AndroidSdkDirectory=C:/Users/Example/AppData/Local/Android/Sdk',
+            '-p:JavaSdkDirectory=C:/Users/Example/AppData/Local/CortanaTools/temurin17-test-17.0.17+10/jdk-17.0.17+10',
+            '-p:RestoreSources=C:/Users/Example/.nuget/packages', '-p:NuGetAudit=false',
+        ])
+        self.assertEqual(jdk, Path(env['LOCALAPPDATA']) / 'CortanaTools/temurin17-test-17.0.17+10/jdk-17.0.17+10')
+
+    def test_child_environment_is_scoped_and_clears_old_java_flags(self):
+        mod = wrapper()
+        make_env = getattr(mod, 'child_environment', None)
+        self.assertTrue(callable(make_env), 'child-only build environment is missing')
+        original = {'KEEP': 'unchanged', 'JAVA_TOOL_OPTIONS': '-Xint',
+                    '_JAVA_OPTIONS': '-XX:+UseSerialGC', 'JDK_JAVA_OPTIONS': 'stale'}
+        child = make_env(original, Path('C:/Verified JDK'))
+        self.assertEqual(original['JAVA_TOOL_OPTIONS'], '-Xint')
+        self.assertEqual(child['KEEP'], 'unchanged')
+        self.assertEqual(child['JAVA_HOME'], 'C:/Verified JDK')
+        self.assertEqual(child['DOTNET_TieredCompilation'], '0')
+        self.assertFalse(any(k in child for k in ('JAVA_TOOL_OPTIONS', '_JAVA_OPTIONS', 'JDK_JAVA_OPTIONS')))
+
+    def test_missing_tools_fail_before_a_process_can_start(self):
+        mod = wrapper()
+        validate = getattr(mod, 'validate_tools', None)
+        self.assertTrue(callable(validate), 'tool preflight is missing')
+        assert callable(validate)
+        command, jdk = mod.build_command(mod.parse_args([]),
+            {'LOCALAPPDATA': 'C:/Missing', 'USERPROFILE': 'C:/MissingUser'})
+        with patch.object(Path, 'is_file', return_value=False), patch('subprocess.Popen') as start:
+            with self.assertRaises(FileNotFoundError):
+                validate(command, jdk)
+        start.assert_not_called()
+
+    def test_build_pins_its_child_and_propagates_native_exit_without_retry(self):
+        mod = wrapper()
+        main = getattr(mod, 'main', None)
+        self.assertTrue(callable(main), 'executable build entry point is missing')
+        assert callable(main)
+        child = Mock(_handle=123)
+        child.wait.return_value = 7
+        kernel = Mock()
+        kernel.SetProcessAffinityMask.return_value = True
+        def read_mask(handle, actual, system):
+            actual._obj.value = 1
+            system._obj.value = 255
+            return True
+        kernel.GetProcessAffinityMask.side_effect = read_mask
+        with patch.object(Path, 'is_file', return_value=True), \
+             patch('subprocess.Popen', return_value=child) as start, \
+             patch('ctypes.WinDLL', return_value=kernel), \
+             patch.dict(os.environ, {'LOCALAPPDATA': 'C:/Local', 'USERPROFILE': 'C:/User'}):
+            result = main([])
+        self.assertEqual(result, 7)
+        start.assert_called_once()
+        kernel.SetProcessAffinityMask.assert_called_once_with(123, 1)
+        kernel.GetProcessAffinityMask.assert_called_once()
+        child.wait.assert_called_once()
+        child.kill.assert_not_called()
+        self.assertEqual(start.call_args.kwargs['cwd'], ROOT)
+        self.assertEqual(start.call_args.kwargs['env']['DOTNET_TieredCompilation'], '0')
+
+    def test_affinity_failure_stops_only_the_owned_child(self):
+        mod = wrapper()
+        child = Mock(_handle=321)
+        child.poll.return_value = None
+        kernel = Mock()
+        kernel.SetProcessAffinityMask.return_value = False
+        with patch.object(Path, 'is_file', return_value=True), \
+             patch('subprocess.Popen', return_value=child) as start, \
+             patch('ctypes.WinDLL', return_value=kernel), \
+             patch.dict(os.environ, {'LOCALAPPDATA': 'C:/Local', 'USERPROFILE': 'C:/User'}), \
+             redirect_stderr(StringIO()):
+            result = mod.main([])
+        self.assertEqual(result, 2)
+        start.assert_called_once()
+        child.kill.assert_called_once()
+        child.wait.assert_called_once()
+
+    def test_wrong_affinity_readback_does_not_run_an_unpinned_build(self):
+        mod = wrapper()
+        child = Mock(_handle=456)
+        child.poll.return_value = None
+        kernel = Mock()
+        kernel.SetProcessAffinityMask.return_value = True
+        def wrong_mask(handle, actual, system):
+            actual._obj.value = 255
+            return True
+        kernel.GetProcessAffinityMask.side_effect = wrong_mask
+        with patch.object(Path, 'is_file', return_value=True), \
+             patch('subprocess.Popen', return_value=child), \
+             patch('ctypes.WinDLL', return_value=kernel), \
+             patch.dict(os.environ, {'LOCALAPPDATA': 'C:/Local', 'USERPROFILE': 'C:/User'}), \
+             redirect_stderr(StringIO()):
+            result = mod.main([])
+        self.assertEqual(result, 2)
+        child.kill.assert_called_once()
+
+    def test_debug_rebuild_and_jdk_override(self):
+        mod = wrapper()
+        args = mod.parse_args(['--configuration', 'Debug', '--rebuild', '--jdk', 'C:/Other JDK'])
+        command, jdk = mod.build_command(args, {'LOCALAPPDATA': 'C:/Local', 'USERPROFILE': 'C:/User'})
+        self.assertEqual(command[command.index('-c') + 1], 'Debug')
+        self.assertIn('-t:Rebuild', command)
+        self.assertEqual(jdk, Path('C:/Other JDK'))
+        self.assertIn('-p:JavaSdkDirectory=C:/Other JDK', command)
+        with self.assertRaises(SystemExit), redirect_stderr(StringIO()):
+            mod.parse_args(['--configuration', 'Production'])
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)
