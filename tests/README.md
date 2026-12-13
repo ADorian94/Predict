@@ -48,3 +48,41 @@ On the current Windows development host, tests and the Android build were also r
 `Predict.csproj` explicitly excludes `tests/**/*.cs` from the MAUI app. Test projects have explicit Compile items so nested test executables and their generated obj files cannot be accidentally compiled into one another.
 
 No APKs, signing keys, credentials, bin/obj directories or Python bytecode belong in this directory or Git history.
+
+
+### Bounded banner recovery suite
+
+The normal `Predict.AdViewsTests` invocation retains all baseline checks and now
+also executes `RecoveryTests`; the retained `--unload-repro` and
+`--detach-during-remove` variants still run their focused reproductions. Use
+`dotnet run --project <absolute-path>/tests/AdViews/Predict.AdViewsTests.csproj -c Release -- --recovery`
+for the focused suite. It links the **actual** `ConsentedBanner`,
+`BannerAdLifecycle`, and `BannerRecoveryScheduler` production sources, with
+ANDROID defined and platform doubles. A separate fake 60-second clock and UI
+queue expose cancellation-after-enqueue and competing event orderings. Doubles
+model Connect issuing a request with child height zero, native failure collapse,
+and success expansion. Constructor/Connect/SDK-refresh counts are distinct.
+
+Coverage includes both margin variants, initial/later failure, duplicate events,
+exact 59/60-second admission, no second retry, stale observation guards,
+remove-before-native/plugin retirement-before-Connect, removal/constructor/add/
+Connect exceptions, reentrant unload, hide/ancestor-hide/reparent/handler/context
+withdrawal, genuine epoch reset, success cancellation, repeated timer delivery,
+per-host independence, and the real scheduler's dispatch/cancellation boundary.
+All geometry is checked **before** delivering replacement success. UI getters,
+setters and teardown doubles reject delay-thread access. BR-01 regressions add
+privacy withdrawal with repeated removal failure, independent Pause failure,
+post-detach/framework-disconnect exceptions and later successful cleanup. BR-02
+covers host/ancestor hide, handler/context loss and hide/show or detach/reattach
+inside retirement, with no Connect or duplicate-Loaded retry. BR-03 covers actual
+unload/reload and readiness false/true inside retirement and construction, hidden
+and unloaded terminal states, stale work, old-epoch creation failure, and exactly
+one subsequent fallback in the current epoch. Callback observations are asserted
+after production's optional exception-catching boundaries. This remains a managed
+production-linked test, not native visibility/fill acceptance.
+
+For this checkout the pinned SDK10 is absent. The isolated evidence wrapper runs
+the unchanged canonical command list from an external SDK9 cwd with absolute
+project paths and only child-process overrides `DOTNET_TieredCompilation=0` and
+`MSBuildEnableWorkloadResolver=false`. This is not an Android SDK10 build. See
+`docs/advertising-consent.md` for native and viewport limitations.

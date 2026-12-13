@@ -2,6 +2,7 @@ global using Microsoft.Maui.Controls;
 using Predict.Services;
 using Plugin.MauiMtAdmob.Controls;
 void Check(bool ok,string message){if(!ok)throw new Exception("FAIL: "+message);}
+if(args.Contains("--recovery")){RecoveryTests.Run();return;}
 var b=new Backend(); var g=new AdsConsentCoordinator(b);
 var host=new ConsentedBanner {HeightRequest=60,Margin=new Thickness(0,0,0,12),Handler=new Handler(new Provider(g))};
 host.RaiseLoaded(); Check(host.Children.Count==0 && MTAdView.Created==0 && host.HeightRequest==0,"unready host must not construct banner");
@@ -35,7 +36,8 @@ Check(host.Children.Count==0 && failingNative.Destroyed,"a native pause error mu
 MTAdView.FailCreation=true;
 g.Resume(); Check(host.Children.Count==0,"banner SDK unavailable must leave app usable with empty slot");
 MTAdView.FailCreation=false; g.Pause();g.Resume();Check(host.Children.Count==1,"later lifecycle can retry optional banner");
-Console.WriteLine("Banner host tests: 9 passed, 0 failed (empty until ready; original units; failure/load; native destroy; stale event; unload/recycle)");
+Console.WriteLine("Banner host tests: 9 passed, 0 failed (empty until ready; original units; failure/load restoration; native destroy; stale event; unload/recycle)");
+RecoveryTests.Run();
 sealed class Backend:IAdsConsentBackend {
  public bool Allowed;public bool CanRequestAds=>Allowed;public bool PrivacyOptionsRequired=>true;
  public Action<bool>? Update;public Action? Init,Privacy;
@@ -43,17 +45,17 @@ sealed class Backend:IAdsConsentBackend {
  public void GatherConsent(Action d)=>d();public void ShowPrivacyOptions(Action d)=>Privacy=d;
  public void SetAdsEnabled(bool b){} public void ClearInterstitial(){}public void LoadInterstitial(){}public bool IsInterstitialLoaded()=>false;public void ShowInterstitial(Action d)=>d();
 }
-public sealed class Provider(AdsConsentCoordinator gate):IServiceProvider{public object? GetService(Type t)=>t==typeof(AdsConsentCoordinator)?gate:null;}
+sealed class Provider(AdsConsentCoordinator gate, IBannerRecoveryScheduler? scheduler=null):IServiceProvider{public object? GetService(Type t)=>t==typeof(AdsConsentCoordinator)?gate:t==typeof(IBannerRecoveryScheduler)?scheduler:null;}
 public sealed class Handler:Plugin.MauiMtAdmob.Interfaces.IMTAdViewHandler {
  public Handler(IServiceProvider? p=null){MauiContext=new MauiContext(p);PlatformView=new Android.Gms.Ads.AdView();}
  public MauiContext? MauiContext{get;set;}public object? PlatformView{get;private set;}public bool Destroyed,Disconnected;
  public VisualElement? VirtualView;
- public void Destroy(){Destroyed=true;}
- public void DisconnectHandler(){Disconnected=true;PlatformView=null;if(VirtualView?.Handler==this)VirtualView.Handler=null;VirtualView=null;}
+ public void Destroy(){Model.AssertUI();Destroyed=true;Model.Events.Add("plugin-destroy");}
+ public void DisconnectHandler(){Model.AssertUI();Disconnected=true;PlatformView=null;if(VirtualView?.Handler==this)VirtualView.Handler=null;VirtualView=null;}
 }
 public sealed record MauiContext(IServiceProvider? Services);
 namespace Microsoft.Extensions.DependencyInjection {public static class Extensions {public static T? GetService<T>(this IServiceProvider? p)=>p?.GetService(typeof(T)) is T t?t:default;}}
-namespace Microsoft.Maui.ApplicationModel {public static class MainThread{public static void BeginInvokeOnMainThread(Action a)=>a();}}
+namespace Microsoft.Maui.ApplicationModel {public static class MainThread{public static void BeginInvokeOnMainThread(Action a){if(Model.Queued||Model.OffUI)Model.UI.Enqueue(a);else a();}}}
 namespace Microsoft.Maui.Controls {
  public readonly record struct Thickness(double Left,double Top,double Right,double Bottom){public Thickness(double all):this(all,all,all,all){}}
  public readonly record struct LayoutOptions {public static LayoutOptions Fill=>new();}
@@ -63,18 +65,27 @@ namespace Microsoft.Maui.Controls {
  }
  public class BindableObject {
   readonly Dictionary<BindableProperty,object> values=[];
-  public object GetValue(BindableProperty p)=>values.GetValueOrDefault(p,p.DefaultValue);
-  public void SetValue(BindableProperty p,object v){var old=GetValue(p);values[p]=v;p.Changed?.Invoke(this,old,v);}
+  public object GetValue(BindableProperty p){Model.AssertUI();return values.GetValueOrDefault(p,p.DefaultValue);}
+  public void SetValue(BindableProperty p,object v){Model.AssertUI();var old=GetValue(p);values[p]=v;p.Changed?.Invoke(this,old,v);}
  }
- public class VisualElement:BindableObject {public Grid? Parent;private Handler? handler;public Handler? Handler{get=>handler;set{handler=value;if(value is not null)value.VirtualView=this;}}public double HeightRequest{get;set;}public Thickness Margin{get;set;}public LayoutOptions HorizontalOptions{get;set;}public LayoutOptions VerticalOptions{get;set;}}
+ public class VisualElement:BindableObject {
+  public event System.ComponentModel.PropertyChangedEventHandler? PropertyChanged;
+  public event EventHandler? HandlerChanged;
+  private VisualElement? parent; public VisualElement? Parent{get{Model.AssertUI();return parent;}set{parent=value;PropertyChanged?.Invoke(this,new("Parent"));}}
+  private bool visible=true;public bool IsVisible{get{Model.AssertUI();return visible;}set{visible=value;PropertyChanged?.Invoke(this,new("IsVisible"));}}
+  private Handler? handler;public Handler? Handler{get{Model.AssertUI();return handler;}set{handler=value;if(value is not null)value.VirtualView=this;HandlerChanged?.Invoke(this,EventArgs.Empty);}}
+  private double height; public double HeightRequest{get{Model.AssertUI();return height;}set{Model.AssertUI();height=value;}}
+  private Thickness margin;public Thickness Margin{get{Model.AssertUI();return margin;}set{Model.AssertUI();margin=value;}}
+  public LayoutOptions HorizontalOptions{get;set;}public LayoutOptions VerticalOptions{get;set;}
+ }
  public class Grid:VisualElement {
   public Grid(){Children=new Children(this);} public Children Children{get;}
   public event EventHandler? Loaded,Unloaded;public void RaiseLoaded()=>Loaded?.Invoke(this,EventArgs.Empty);public void RaiseUnloaded()=>Unloaded?.Invoke(this,EventArgs.Empty);
  }
  public sealed class Children(Grid owner):System.Collections.ObjectModel.Collection<VisualElement>{
-  protected override void InsertItem(int i,VisualElement item){base.InsertItem(i,item);item.Parent=owner;if(item.Handler?.PlatformView is Android.Gms.Ads.AdView native)native.Attached=true;}
+  protected override void InsertItem(int i,VisualElement item){Model.AssertUI();if(Model.ThrowAdd){Model.ThrowAdd=false;throw new Exception("add failed");}base.InsertItem(i,item);item.Parent=owner;if(item.Handler?.PlatformView is Android.Gms.Ads.AdView native)native.Attached=true;if(item is MTAdView ad)ad.Connect();}
   // MAUI Layout.RemoveAt mutates managed children/logical parent before OnRemove -> LayoutHandler.Remove -> ToPlatform.
-  protected override void RemoveItem(int i){var child=this[i];child.Parent=null;base.RemoveItem(i);if(owner.Handler is not null){var h=child.Handler??throw new InvalidOperationException("MauiContext should have been set on parent.");var native=h.PlatformView as Android.Gms.Ads.AdView??throw new InvalidOperationException("Unable to convert child to platform view");native.Attached=false;native.Steps.Add("remove");}AfterRemove?.Invoke(child);}
+  protected override void RemoveItem(int i){Model.AssertUI();if(Model.ThrowRemove){Model.ThrowRemove=false;throw new Exception("remove failed");}var child=this[i];child.Parent=null;Model.Events.Add("remove");base.RemoveItem(i);if(owner.Handler is not null){var h=child.Handler??throw new InvalidOperationException("MauiContext should have been set on parent.");var native=h.PlatformView as Android.Gms.Ads.AdView??throw new InvalidOperationException("Unable to convert child to platform view");native.Attached=false;native.Steps.Add("remove");}AfterRemove?.Invoke(child);}
   public Action<VisualElement>? AfterRemove;
  }
 }
@@ -86,8 +97,14 @@ namespace Plugin.MauiMtAdmob.Controls {
   public static int Created; public static bool FailCreation; public MTAdView(){if(FailCreation)throw new Exception("banner SDK unavailable");Created++;Handler=new Handler();}
   public string? AdsId{get;set;}public BannerSize AdSize{get;set;}
   public event EventHandler? AdsLoaded;public event EventHandler<MTEventArgs>? AdsFailedToLoad;
-  public void LoadedAd()=>AdsLoaded?.Invoke(new object(),EventArgs.Empty);public void Fail()=>AdsFailedToLoad?.Invoke(new object(),new());
+  public static int ConnectRequests,RefreshRequests;
+  public bool RequestInFlight;
+  public void Connect(){HeightRequest=0;if(RequestInFlight)return;RequestInFlight=true;ConnectRequests++;Model.Events.Add("connect");Model.OnConnect?.Invoke(this);}
+  public int Subscribers=>(AdsLoaded?.GetInvocationList().Length??0)+(AdsFailedToLoad?.GetInvocationList().Length??0);
+  public void Refresh(){RefreshRequests++;}
+  public void LoadedAd(){RequestInFlight=false;HeightRequest=50;AdsLoaded?.Invoke(new object(),EventArgs.Empty);}
+  public void Fail(){RequestInFlight=false;AdsFailedToLoad?.Invoke(new object(),new());}
  }
 }
-namespace Android.Gms.Ads {public sealed class AdView{public bool Destroyed,Paused,ThrowOnPause,Attached;public List<string> Steps=[];public object? AdListener{get;set;}public void Pause(){Steps.Add("pause");if(ThrowOnPause)throw new Exception("native teardown unavailable");Paused=true;}public void Destroy(){Steps.Add(Attached?"destroy-attached":"destroy");Destroyed=true;}}}
+namespace Android.Gms.Ads {public sealed class AdView{public bool Destroyed,Paused,ThrowOnPause,Attached;public List<string> Steps=[];public object? AdListener{get;set;}public void Pause(){Model.AssertUI();Steps.Add("pause");if(ThrowOnPause)throw new Exception("native teardown unavailable");Paused=true;}public void Destroy(){Model.AssertUI();Model.Events.Add("native-destroy");Steps.Add(Attached?"destroy-attached":"destroy");Destroyed=true;}}}
 namespace Android.Util {public static class Log{public static void Info(string tag,string message){}}}

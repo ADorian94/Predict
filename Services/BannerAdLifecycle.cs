@@ -37,7 +37,7 @@ public static class BannerAdLifecycle
     {
         // Plugin 2.4.0 forwards its native listener as sender, not the MAUI view.
         // Subscriptions capture the actual view instead of casting event sender.
-        var message = loaded ? "Banner loaded" : $"Banner failed: code={error?.ErrorCode}; {error?.ErrorMessage}";
+        var message = loaded ? "Banner loaded" : $"Banner failed: code={error?.ErrorCode}; plugin summary={error?.ErrorMessage}";
         Trace.WriteLine(message, "PredictAds");
 #if ANDROID
         Android.Util.Log.Info("PredictAds", message);
@@ -51,6 +51,7 @@ public static class BannerAdLifecycle
             else snapshot.State.OnFailed();
             slot.HeightRequest = snapshot.State.Height;
             slot.Margin = snapshot.State.IsCollapsed ? new Thickness(0) : snapshot.Margin;
+            if (slot is ConsentedBanner host) host.OnBannerOutcome(banner, loaded);
         });
     }
 

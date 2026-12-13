@@ -46,3 +46,84 @@ Before native acceptance, use explicit Google test-ad units (`PredictTestAds=tru
 6. Confirm the preserved private plugin members survive the actual trimmed build.
 
 The parent observed an existing published **Predict GDPR** European-regulations message in AdMob screenshots. Creating/publishing a replacement is not a known blocker. Targeting and privacy-policy URL were not visible; actual device UMP delivery still needs exercising. Store readiness, app-ads.txt and Play closed-testing requirements are separate from this source integration. No IDs, SDK versions, signing, workflow or console state are changed by this work.
+
+
+## Bounded failure recovery (2026-12-13)
+
+`ConsentedBanner` owns one failure-recovery admission per contiguous **loaded and
+consent/SDK-ready epoch**. The first accepted failure schedules one 60-second
+cancellable delay; duplicate failures do not move its deadline. At expiry, the
+production scheduler posts to MAUI's main thread. The UI callback rechecks timer
+and epoch generations, current child identity, continued failure, readiness,
+loaded attachment (`Handler.MauiContext`), host `IsVisible`, and the contiguous
+visual-ancestor `IsVisible` chain. It does not read view properties on the delay
+thread. A collapsed failed host is not itself an eligibility failure.
+
+The admission is spent **before** retirement/construction/Connect can reenter.
+The old observation is detached, the child is removed while its handler remains
+intact, and then the captured native AdView is paused, listener-cleared and
+destroyed; plugin singleton subscriptions are retired by the preserved public
+`Destroy` method on its internal handler; the handler is disconnected. Only
+then is a fresh, normally configured MTAdView admitted. A removal exception
+retains ownership and blocks replacement rather than adding alongside the old
+child. Even on that failure, native Pause, listener clearing and plugin singleton
+unsubscription are attempted independently. Completed quiescence stages are not
+repeated; failed stages can be retried on later teardown. Captured handler/native
+resources survive partial removal and framework disconnect. Native destruction
+and application disconnect wait for successful collection removal, preserving
+MAUI's ToPlatform boundary. Individual teardown actions remain best-effort.
+Native teardown failure still needs real-device review;
+a unit double cannot prove the SDK stopped a native refresh resource.
+
+Before the replacement Connect, the host regains its original reserved height
+and margin (including horizontal slots' bottom margin); the child starts at zero
+height. Thus this is a **new Connect-issued request without an injected success**,
+not merely cosmetic reopening of a collapsed parent. A subsequent real success
+expands the child; failure collapses both host height and margin again. It does
+not schedule another recovery in the same epoch. Success, duplicate Loaded,
+repeated readiness notifications, visibility changes, constructor/add/Connect
+failure, and repeated timer delivery cannot refund the spent admission. An
+optional creation failure remains empty until a genuine epoch change.
+
+Success, unload, readiness withdrawal, explicit host/ancestor hide, reparenting,
+and handler loss cancel/invalidate pending work, including already-queued work.
+Show/reattach alone does not retry or refill admission. If it was not spent, a
+new accepted failure may start a fresh full 60-second delay. A genuine unload /
+reload or ready-false / ready-true transition starts a new epoch. Recovery
+budgets and deadlines are per host, not global. There is no application retry
+loop, manual native LoadAd, plugin refresh call, listener interception, or SDK
+refresh ownership change; separately configured SDK refresh may still request
+ads independently.
+
+Admission rechecks eligibility after retirement with a withdrawal identity
+separate from its own timer cancellation. Same-epoch invalidation during
+retirement spends the admission and cannot retry through duplicate Loaded.
+Actual lifecycle/readiness transitions during mutation record pending UI
+reconciliation. After the outer mutation and retirement finish, only current
+state is reconciled; hidden/unloaded hosts stay empty, and same-epoch failed
+creation remains terminal. A genuine new epoch can create its ordinary child and
+retains its own single recovery allowance.
+
+### Evidence boundary / remaining acceptance
+
+The production-linked Android-conditional console tests use doubles, independent
+fake-clock and UI queues, UI-affinity assertions, and distinct constructor,
+Connect-request and SDK-refresh counters. They establish managed state, geometry,
+ordering and budgets, **not** fill, native on-screen pixels, platform lifecycle
+correctness, or absence of all regressions. Logs labelled `plugin summary` are
+only the installed plugin's lossy `ErrorMessage`, not retained native
+`LoadAdError` / `ResponseInfo`; no code-1 or provider/no-fill fix is claimed.
+
+Explicit visibility and attachment are only a supported subset of visibility:
+viewport intersection, clipping, overlap/occlusion, opacity, window coverage,
+background state without unload, and ancestors beyond a non-VisualElement link
+are not established. Hidden-size recovery still requires native acceptance.
+With official test ads and no reinstall/data clearing, verify both initial and
+later failure, the full delay without an injected success, old native resource
+retirement before new Connect, host pending geometry before success, real child
+pixels after success, both margin variants, immediate Back/Return/repeated
+navigation, and privacy cancellation. Inspect SDK-native logs separately when
+available; do not infer native diagnostics from the plugin summary. SDK 10 and
+real-device build/install/release verification were not available in this
+isolated implementation run; no live IDs, consent semantics, package/version,
+purchases, interstitials, or XAML slot configuration were changed.
